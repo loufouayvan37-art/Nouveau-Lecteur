@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scanner QR automatique</title>
+<style>
+  :root { --ink:#14202b; --muted:#5d6b78; --bg:#e9eef3; --card:#fff; --accent:#2f5bff; --ok:#16a34a; --line:#d3dbe3; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:520px; margin:0 auto; padding:20px 16px 40px; display:grid; gap:14px; }
+  h1 { font-size:1.4rem; margin:0; }
+  .scanner { position:relative; aspect-ratio:1; border-radius:14px; overflow:hidden; background:#000; }
+  video { width:100%; height:100%; object-fit:cover; }
+  .frame { position:absolute; inset:16%; border:3px solid #fff; border-radius:12px;
+           box-shadow:0 0 0 999px rgba(0,0,0,.4); transition:border-color .15s; pointer-events:none; }
+  .frame.ok { border-color:var(--ok); }
+  .status { position:absolute; left:10px; bottom:10px; padding:4px 10px; border-radius:99px; background:rgba(0,0,0,.65); color:#fff; font-size:.85rem; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; }
+  button, select, label.btn { font:inherit; padding:9px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:focus-visible, select:focus-visible, input:focus-visible + span { outline:3px solid var(--accent); outline-offset:2px; }
+  .options { display:grid; gap:6px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .options label { display:flex; gap:8px; align-items:center; }
+  .head { display:flex; justify-content:space-between; align-items:center; }
+  ul { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+  li { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; display:grid; gap:6px; }
+  li.new { border-color:var(--ok); }
+  .val { word-break:break-all; }
+  .meta { color:var(--muted); font-size:.82rem; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; }
+  .row button, .row a { font-size:.85rem; padding:5px 10px; }
+  .row a { border:1px solid var(--line); border-radius:8px; color:var(--accent); text-decoration:none; }
+  .vide { color:var(--muted); padding:12px 0; }
+  .alerte { background:#fff4e5; border:1px solid #f0b35a; border-radius:10px; padding:12px; font-size:.9rem; display:grid; gap:6px; }
+  .alerte code { background:#fde8c8; padding:1px 5px; border-radius:4px; word-break:break-all; }
+  .alerte ul { list-style:disc; padding-left:18px; display:block; }
+  .options .champ { display:grid; gap:4px; }
+  .options input[type=number], .options input[type=url] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; width:100%; }
+  #envoi { color:var(--muted); font-size:.82rem; }
+  @media (prefers-reduced-motion: reduce) { .frame { transition:none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Scanner QR automatique</h1>
+
+  <div class="alerte" id="alerteHttps" hidden>
+    <strong>La caméra en direct est bloquée : cette page n’est pas en HTTPS.</strong>
+    <span>Adresse actuelle : <code id="adresse"></code>. Les navigateurs n’autorisent la caméra que sur HTTPS ou sur <code>localhost</code>.</span>
+    <ul>
+      <li>Ordinateur : lancez <code>python3 -m http.server 8000</code> dans le dossier, puis ouvrez <code>http://localhost:8000/scanner-qr.html</code>.</li>
+      <li>Téléphone : lancez <code>python3 serveur-https.py</code> et ouvrez l’adresse https affichée (acceptez l’avertissement du certificat), ou hébergez le fichier sur GitHub Pages ou Netlify.</li>
+      <li>Sans rien installer : le bouton « Prendre une photo » ci-dessous fonctionne sans HTTPS.</li>
+    </ul>
+  </div>
+
+  <div class="scanner">
+    <video id="video" playsinline muted></video>
+    <div class="frame" id="frame"></div>
+    <div class="status" id="status">Démarrage…</div>
+  </div>
+
+  <div class="controls">
+    <button id="pause" class="primary">Pause</button>
+    <select id="camera" aria-label="Choisir la caméra"></select>
+    <button id="torche" hidden>Lampe</button>
+    <label class="btn">Importer une image
+      <input id="fichier" type="file" accept="image/*" hidden>
+    </label>
+    <label class="btn">Prendre une photo
+      <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+    </label>
+  </div>
+
+  <div class="options">
+    <label><input type="checkbox" id="optSon" checked> Bip et vibration à chaque détection</label>
+    <label><input type="checkbox" id="optOuvrir"> Ouvrir automatiquement les liens</label>
+    <label class="champ">Délai anti-doublon (secondes)
+      <input type="number" id="cooldown" min="0" max="60" step="1" value="3"></label>
+    <label class="champ">Intervalle entre deux analyses (ms)
+      <input type="number" id="intervalle" min="50" max="1000" step="10" value="120"></label>
+    <label><input type="checkbox" id="optEnvoi"> Envoyer chaque code à un serveur (POST JSON)</label>
+    <label class="champ">URL du serveur
+      <input type="url" id="webhook" placeholder="https://exemple.com/api/qr"></label>
+    <span id="envoi"></span>
+  </div>
+
+  <div class="head">
+    <strong id="compteur">Historique (0)</strong>
+    <div class="row">
+      <button id="exporter">Exporter CSV</button>
+      <button id="vider">Vider</button>
+    </div>
+  </div>
+  <ul id="liste"></ul>
+</main>
+
+<canvas id="canvas" hidden></canvas>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas"), frame = $("frame"), statut = $("status");
+const ctx = canvas.getContext("2d", { willReadFrequently: true });
+let COOLDOWN = 3000, INTERVALLE = 120;
+
+function appliquerReglages(sauvegarder) {
+  COOLDOWN = Math.max(0, Number($("cooldown").value) || 0) * 1000;
+  INTERVALLE = Math.max(50, Number($("intervalle").value) || 120);
+  if (!sauvegarder) return;
+  try { localStorage.setItem("qr-reglages", JSON.stringify({
+    cooldown: $("cooldown").value, intervalle: $("intervalle").value, webhook: $("webhook").value,
+    envoi: $("optEnvoi").checked, son: $("optSon").checked, ouvrir: $("optOuvrir").checked })); } catch {}
+}
+function chargerReglages() {
+  try {
+    const r = JSON.parse(localStorage.getItem("qr-reglages") || "{}");
+    if (r.cooldown !== undefined) $("cooldown").value = r.cooldown;
+    if (r.intervalle !== undefined) $("intervalle").value = r.intervalle;
+    if (r.webhook !== undefined) $("webhook").value = r.webhook;
+    if (r.envoi !== undefined) $("optEnvoi").checked = r.envoi;
+    if (r.son !== undefined) $("optSon").checked = r.son;
+    if (r.ouvrir !== undefined) $("optOuvrir").checked = r.ouvrir;
+  } catch {}
+  appliquerReglages(false);
+}
+
+async function envoyer(entree) {
+  const url = $("webhook").value.trim();
+  if (!$("optEnvoi").checked || !url) return;
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ valeur: entree.valeur, date: new Date(entree.date).toISOString(), compte: entree.compte }) });
+    $("envoi").textContent = r.ok ? "Dernier envoi réussi" : "Échec de l’envoi (code " + r.status + ")";
+  } catch (e) { $("envoi").textContent = "Échec de l’envoi : " + e.message + " (le serveur doit autoriser CORS)"; }
+}
+
+let flux = null, actif = false, enPause = false;
+let dernier = { valeur: null, temps: 0 };
+let historique = [];
+const detecteur = ("BarcodeDetector" in window) ? new BarcodeDetector({ formats: ["qr_code"] }) : null;
+
+/* ---------- Stockage (silencieux si indisponible) ---------- */
+function charger() { try { historique = JSON.parse(localStorage.getItem("qr-historique") || "[]"); } catch { historique = []; } }
+function sauver() { try { localStorage.setItem("qr-historique", JSON.stringify(historique)); } catch {} }
+
+/* ---------- Caméra ---------- */
+async function demarrer(deviceId) {
+  if (!window.isSecureContext || !navigator.mediaDevices) {
+    $("adresse").textContent = location.href;
+    $("alerteHttps").hidden = false;
+    statut.textContent = "HTTPS requis";
+    return;
+  }
+  arreterFlux();
+  try {
+    flux = await navigator.mediaDevices.getUserMedia({
+      video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "environment" }
+    });
+    video.srcObject = flux;
+    await video.play();
+    await listerCameras();
+    configurerTorche();
+    actif = true;
+    statut.textContent = "Scan en cours";
+    boucle();
+  } catch (e) {
+    statut.textContent = "Caméra indisponible";
+    alert("Impossible d’accéder à la caméra : " + e.message + "\nLa page doit être servie en HTTPS (ou localhost) et l’accès autorisé.");
+  }
+}
+function arreterFlux() { actif = false; if (flux) flux.getTracks().forEach(t => t.stop()); }
+
+async function listerCameras() {
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+  const actuelle = flux.getVideoTracks()[0].getSettings().deviceId;
+  $("camera").innerHTML = cams.map((c, i) =>
+    `<option value="${c.deviceId}" ${c.deviceId === actuelle ? "selected" : ""}>${c.label || "Caméra " + (i + 1)}</option>`).join("");
+}
+function configurerTorche() {
+  const piste = flux.getVideoTracks()[0];
+  const ok = piste.getCapabilities && piste.getCapabilities().torch;
+  $("torche").hidden = !ok;
+}
+
+/* ---------- Boucle de scan continue ---------- */
+async function boucle() {
+  if (!actif) return;
+  if (!enPause && video.readyState === video.HAVE_ENOUGH_DATA) {
+    const valeur = await lireFrame();
+    if (valeur) enregistrer(valeur);
+  }
+  setTimeout(boucle, INTERVALLE);
+}
+async function lireFrame() {
+  const echelle = Math.min(1, 640 / video.videoWidth);
+  canvas.width = video.videoWidth * echelle;
+  canvas.height = video.videoHeight * echelle;
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return decoder(canvas);
+}
+async function decoder(source) {
+  if (detecteur) {
+    try { const r = await detecteur.detect(source); if (r.length) return r[0].rawValue; } catch {}
+  }
+  const c = source.getContext("2d");
+  const img = c.getImageData(0, 0, source.width, source.height);
+  const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "attemptBoth" });
+  return code ? code.data : null;
+}
+
+/* ---------- Enregistrement d’un code ---------- */
+function enregistrer(valeur) {
+  const maintenant = Date.now();
+  if (valeur === dernier.valeur && maintenant - dernier.temps < COOLDOWN) { dernier.temps = maintenant; return; }
+  dernier = { valeur, temps: maintenant };
+
+  let entree = historique.find(e => e.valeur === valeur);
+  if (entree) { entree.compte++; entree.date = maintenant; }
+  else { entree = { valeur, compte: 1, date: maintenant }; historique.unshift(entree); }
+  historique.sort((a, b) => b.date - a.date);
+  sauver();
+  afficher(valeur);
+
+  frame.classList.add("ok"); setTimeout(() => frame.classList.remove("ok"), 600);
+  statut.textContent = "Détecté !"; setTimeout(() => statut.textContent = enPause ? "En pause" : "Scan en cours", 1000);
+  if ($("optSon").checked) { bip(); if (navigator.vibrate) navigator.vibrate(120); }
+  if ($("optOuvrir").checked && estLien(valeur)) window.open(valeur, "_blank", "noopener");
+  envoyer(entree);
+}
+
+/* ---------- Affichage ---------- */
+const estLien = v => /^https?:\/\//i.test(v);
+const echapper = s => s.replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+function afficher(nouveau) {
+  $("compteur").textContent = `Historique (${historique.length})`;
+  $("liste").innerHTML = historique.length ? historique.map((e, i) => `
+    <li class="${e.valeur === nouveau ? "new" : ""}">
+      <span class="val">${echapper(e.valeur)}</span>
+      <span class="meta">${new Date(e.date).toLocaleString("fr-FR")}${e.compte > 1 ? " · scanné " + e.compte + " fois" : ""}</span>
+      <span class="row">
+        <button data-copier="${i}">Copier</button>
+        ${estLien(e.valeur) ? `<a href="${echapper(e.valeur)}" target="_blank" rel="noopener">Ouvrir</a>` : ""}
+        <button data-suppr="${i}">Supprimer</button>
+      </span>
+    </li>`).join("") : `<li class="vide">Aucun code scanné pour le moment. Présentez un QR code devant la caméra.</li>`;
+}
+
+/* ---------- Son ---------- */
+function bip() {
+  try {
+    const a = new (window.AudioContext || window.webkitAudioContext)();
+    const o = a.createOscillator(), g = a.createGain();
+    o.frequency.value = 880; g.gain.value = 0.15;
+    o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.12);
+  } catch {}
+}
+
+/* ---------- Événements ---------- */
+$("pause").onclick = () => {
+  enPause = !enPause;
+  $("pause").textContent = enPause ? "Reprendre" : "Pause";
+  statut.textContent = enPause ? "En pause" : "Scan en cours";
+};
+$("camera").onchange = e => demarrer(e.target.value);
+$("torche").onclick = async () => {
+  const piste = flux.getVideoTracks()[0];
+  const etat = !$("torche").dataset.on;
+  try { await piste.applyConstraints({ advanced: [{ torch: etat }] }); $("torche").dataset.on = etat ? "1" : ""; } catch {}
+};
+const importer = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = async () => {
+    const c = document.createElement("canvas");
+    c.width = img.width; c.height = img.height;
+    c.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0);
+    const v = await decoder(c);
+    v ? enregistrer(v) : alert("Aucun QR code détecté dans cette image.");
+    URL.revokeObjectURL(img.src);
+  };
+  img.src = URL.createObjectURL(f);
+  e.target.value = "";
+};
+$("fichier").onchange = importer;
+$("photo").onchange = importer;
+document.querySelectorAll(".options input").forEach(i => i.addEventListener("change", () => appliquerReglages(true)));
+$("liste").onclick = async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.copier) {
+    try { await navigator.clipboard.writeText(historique[b.dataset.copier].valeur); b.textContent = "Copié"; setTimeout(() => b.textContent = "Copier", 1200); } catch {}
+  } else if (b.dataset.suppr) { historique.splice(b.dataset.suppr, 1); sauver(); afficher(); }
+};
+$("vider").onclick = () => { if (historique.length && confirm("Vider tout l’historique ?")) { historique = []; sauver(); afficher(); } };
+$("exporter").onclick = () => {
+  if (!historique.length) return;
+  const lignes = ["valeur;date;nombre_de_scans", ...historique.map(e =>
+    `"${e.valeur.replace(/"/g, '""')}";${new Date(e.date).toISOString()};${e.compte}`)];
+  const lien = document.createElement("a");
+  lien.href = URL.createObjectURL(new Blob(["\ufeff" + lignes.join("\n")], { type: "text/csv" }));
+  lien.download = "qr-historique.csv"; lien.click();
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden) enPause = true; else { enPause = false; $("pause").textContent = "Pause"; } });
+
+charger(); chargerReglages(); afficher(); demarrer();
+</script>
+</body>
+</html>
